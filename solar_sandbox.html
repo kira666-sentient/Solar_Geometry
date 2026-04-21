@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>System: Solar Sandbox v3.0 - Orbital Engine</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #030610; font-family: 'Courier New', Courier, monospace; color: #e0e6ed; user-select: none; }
+        canvas { display: block; outline: none; }
+        #ui-panel {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(8, 12, 25, 0.85); padding: 25px; border-radius: 12px;
+            border: 1px solid #00d2ff; box-shadow: 0 0 20px rgba(0, 210, 255, 0.2), inset 0 0 15px rgba(0, 100, 255, 0.1);
+            width: 350px; backdrop-filter: blur(10px); z-index: 10;
+        }
+        h2 { margin-top: 0; font-size: 1.4rem; color: #00d2ff; text-transform: uppercase; letter-spacing: 3px; text-shadow: 0 0 10px rgba(0, 210, 255, 0.7); border-bottom: 1px solid rgba(0, 210, 255, 0.3); padding-bottom: 10px; }
+        .control-group { margin-bottom: 20px; }
+        label { display: block; font-size: 0.9rem; margin-bottom: 8px; color: #8ab4f8; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;}
+        input[type="range"] { width: 100%; cursor: pointer; accent-color: #00d2ff; }
+        .readout { display: flex; justify-content: space-between; font-size: 0.8rem; margin-top: 5px; color: #6c8ebf; }
+        .data-display { background: rgba(0, 0, 0, 0.7); padding: 15px; border-radius: 6px; border: 1px solid #1a365d; margin-top: 20px; box-shadow: inset 0 0 10px rgba(0,0,0,0.5); }
+        .data-row { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 1rem; }
+        .highlight { color: #00d2ff; font-weight: bold; text-shadow: 0 0 8px rgba(0, 210, 255, 0.6); }
+        .highlight-orange { color: #ffaa00; font-weight: bold; text-shadow: 0 0 8px rgba(255, 170, 0, 0.6); }
+        .btn-toggle {
+            background: rgba(0, 210, 255, 0.05); border: 1px solid #00d2ff; color: #00d2ff;
+            padding: 12px; cursor: pointer; font-family: inherit; font-weight: bold;
+            text-transform: uppercase; width: 100%; border-radius: 6px; transition: all 0.3s; letter-spacing: 1px;
+        }
+        .btn-toggle:hover { background: rgba(0, 210, 255, 0.2); box-shadow: 0 0 15px rgba(0, 210, 255, 0.5); text-shadow: 0 0 5px #fff; }
+        #instructions { position: absolute; bottom: 20px; right: 20px; color: rgba(255,255,255,0.5); font-size: 0.8rem; text-align: right;}
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h2>Orbital Engine v3</h2>
+        
+        <div class="control-group">
+            <button class="btn-toggle" id="modeBtn">Mode: Geocentric (Math)</button>
+        </div>
+
+        <div class="control-group">
+            <label>Observer Latitude (φ)</label>
+            <input type="range" id="latSlider" min="-90" max="90" value="23.2" step="0.1">
+            <div class="readout"><span>90°S</span><span id="latVal" class="highlight">23.2° N</span><span>90°N</span></div>
+        </div>
+
+        <div class="control-group">
+            <label>Day of the Year (n)</label>
+            <input type="range" id="daySlider" min="1" max="365" value="349">
+            <div class="readout"><span>Perihelion</span><span id="dayVal">349</span><span>Aphelion</span></div>
+        </div>
+
+        <div class="control-group">
+            <label>Hour Angle (ω)</label>
+            <input type="range" id="hourSlider" min="-180" max="180" value="37.5" step="0.5">
+            <div class="readout"><span>-180°</span><span id="hourVal">37.5°</span><span>180°</span></div>
+        </div>
+
+        <div class="data-display">
+            <div class="data-row"><span>Declination (δ):</span> <span id="decVal" class="highlight-orange">0.00°</span></div>
+            <div class="data-row" style="border-top: 1px dashed #1a365d; padding-top: 10px; margin-top: 5px;">
+                <span>Zenith Angle (θz):</span> <span id="zenithVal" class="highlight">0.00°</span>
+            </div>
+        </div>
+    </div>
+    
+    <div id="instructions">Left Click: Orbit | Right Click: Pan | Scroll: Zoom</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        // 1. SCENE SETUP
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 3000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+        
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true; controls.dampingFactor = 0.05;
+
+        let isHeliocentric = false;
+
+        // 2. DEEP SPACE BACKGROUND
+        const starGeo = new THREE.BufferGeometry();
+        const starCoords = [];
+        for(let i = 0; i < 4000; i++) {
+            const x = THREE.MathUtils.randFloatSpread(1500);
+            const y = THREE.MathUtils.randFloatSpread(1500);
+            const z = THREE.MathUtils.randFloatSpread(1500);
+            if (Math.sqrt(x*x + y*y + z*z) > 100) starCoords.push(x, y, z);
+        }
+        starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starCoords, 3));
+        const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.8, transparent: true, opacity: 0.6 });
+        scene.add(new THREE.Points(starGeo, starMat));
+
+        // 3. GROUPS
+        const systemGroup = new THREE.Group(); scene.add(systemGroup);
+        const earthGroup = new THREE.Group(); systemGroup.add(earthGroup);
+        const orbitGroup = new THREE.Group(); systemGroup.add(orbitGroup); // Holds the ellipse
+
+        // 4. EARTH & AXIS
+        const earthRadius = 12;
+        const earthMesh = new THREE.Mesh(
+            new THREE.SphereGeometry(earthRadius, 48, 48),
+            new THREE.MeshBasicMaterial({ color: 0x0f2547, wireframe: true, transparent: true, opacity: 0.6 })
+        );
+        earthGroup.add(earthMesh);
+
+        const equator = new THREE.Mesh(
+            new THREE.RingGeometry(earthRadius, earthRadius + 0.3, 64),
+            new THREE.MeshBasicMaterial({ color: 0x4a6b9c, side: THREE.DoubleSide })
+        );
+        equator.rotation.x = Math.PI / 2; earthGroup.add(equator);
+
+        const axisLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, -earthRadius*1.6, 0), new THREE.Vector3(0, earthRadius*1.6, 0)]),
+            new THREE.LineBasicMaterial({ color: 0xffffff, opacity: 0.4, transparent: true })
+        );
+        earthGroup.add(axisLine);
+
+        // 5. OBSERVER MARKER & VECTORS
+        const marker = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 16), new THREE.MeshBasicMaterial({ color: 0x00d2ff }));
+        earthGroup.add(marker);
+        const zenithLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff3366, linewidth: 2 }));
+        earthGroup.add(zenithLine);
+
+        // 6. SUN & RAYS
+        const sunDistance = 80; // Exaggerated close for visual
+        const sun = new THREE.Mesh(new THREE.SphereGeometry(4, 32, 32), new THREE.MeshBasicMaterial({ color: 0xFFD700 }));
+        systemGroup.add(sun);
+        const rayLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xFFD700 }));
+        systemGroup.add(rayLine);
+
+        // 7. HELIOCENTRIC ORBIT PATH (Ellipse)
+        const a = sunDistance; // Semi-major axis
+        const e = 0.15; // Exaggerated eccentricity for visibility
+        const c = a * e; // Distance from center to focus
+        const b = a * Math.sqrt(1 - e*e); // Semi-minor axis
+
+        const ellipseCurve = new THREE.EllipseCurve(0, 0, a, b, 0, 2 * Math.PI, false, 0);
+        const orbitPoints = ellipseCurve.getPoints(120).map(p => new THREE.Vector3(p.x, 0, p.y));
+        const orbitLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(orbitPoints),
+            new THREE.LineBasicMaterial({ color: 0x4444ff, transparent: true, opacity: 0.3 })
+        );
+        // Shift orbit so the Focus (Sun) is at 0,0,0
+        orbitLine.position.x = -c; 
+        orbitGroup.add(orbitLine);
+        orbitGroup.visible = false; // Hide initially
+
+        // Markers for Perihelion and Aphelion
+        const pointMat = new THREE.MeshBasicMaterial({color: 0xff4444});
+        const perihelion = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 8), pointMat);
+        perihelion.position.set(a - c, 0, 0); // Closest
+        const aphelion = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 8), new THREE.MeshBasicMaterial({color: 0x4444ff}));
+        aphelion.position.set(-a - c, 0, 0); // Furthest
+        orbitGroup.add(perihelion); orbitGroup.add(aphelion);
+
+        // 8. DYNAMIC ARCS & TEXT LABELS
+        const arcMatLat = new THREE.LineBasicMaterial({ color: 0x00ffcc });
+        const arcMatZen = new THREE.LineBasicMaterial({ color: 0xff3366 });
+        const arcMatDec = new THREE.LineBasicMaterial({ color: 0xffaa00 });
+        
+        const latArc = new THREE.Line(new THREE.BufferGeometry(), arcMatLat);
+        const zenithArc = new THREE.Line(new THREE.BufferGeometry(), arcMatZen);
+        const decArc = new THREE.Line(new THREE.BufferGeometry(), arcMatDec);
+        earthGroup.add(latArc); earthGroup.add(zenithArc); earthGroup.add(decArc);
+
+        function makeTextSprite(message, color) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256; canvas.height = 64;
+            const context = canvas.getContext('2d');
+            context.font = "Bold 26px Courier New";
+            context.fillStyle = color;
+            context.textAlign = "center";
+            context.fillText(message, 128, 40);
+            const texture = new THREE.CanvasTexture(canvas);
+            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true }));
+            sprite.scale.set(12, 3, 1);
+            return sprite;
+        }
+
+        const latLabel = makeTextSprite("Latitude (φ)", "#00ffcc");
+        const zenLabel = makeTextSprite("Zenith (θz)", "#ff3366");
+        const decLabel = makeTextSprite("Declination (δ)", "#ffaa00");
+        earthGroup.add(latLabel); earthGroup.add(zenLabel); earthGroup.add(decLabel);
+
+        // Arc Generator
+        function updateArc(arcLine, radius, vecA, vecB, segments = 32) {
+            const points = [];
+            const angle = vecA.angleTo(vecB);
+            if (angle < 0.001) { arcLine.geometry.setFromPoints([]); return new THREE.Vector3(0,0,0); }
+            
+            const axis = new THREE.Vector3().crossVectors(vecA, vecB).normalize();
+            if(axis.lengthSq() < 0.001) axis.set(1,0,0);
+
+            for(let i = 0; i <= segments; i++) {
+                const t = i / segments;
+                points.push(vecA.clone().applyAxisAngle(axis, angle * t).setLength(radius));
+            }
+            arcLine.geometry.dispose();
+            arcLine.geometry.setFromPoints(points);
+            
+            // Return mid-point for label placement
+            return vecA.clone().applyAxisAngle(axis, angle * 0.5).setLength(radius + 2);
+        }
+
+        // 9. CORE PHYSICS ENGINE
+        const latSlider = document.getElementById('latSlider');
+        const daySlider = document.getElementById('daySlider');
+        const hourSlider = document.getElementById('hourSlider');
+
+        function updatePhysics() {
+            const lat = parseFloat(latSlider.value);
+            const n = parseInt(daySlider.value);
+            const omega = parseFloat(hourSlider.value);
+
+            // Update UI
+            document.getElementById('latVal').innerText = Math.abs(lat).toFixed(1) + "° " + (lat >= 0 ? "N" : "S");
+            document.getElementById('dayVal').innerText = n;
+            document.getElementById('hourVal').innerText = omega.toFixed(1) + "°";
+
+            // Math Constants
+            const latRad = THREE.MathUtils.degToRad(lat);
+            const omegaRad = THREE.MathUtils.degToRad(omega);
+            const b_angle = (360 / 365) * (284 + n);
+            const dec = 23.45 * Math.sin(THREE.MathUtils.degToRad(b_angle));
+            const decRad = THREE.MathUtils.degToRad(dec);
+            document.getElementById('decVal').innerText = dec.toFixed(2) + "°";
+
+            // Local Earth Setup (Marker & Zenith)
+            const markerY = earthRadius * Math.sin(latRad);
+            const markerZ = earthRadius * Math.cos(latRad);
+            marker.position.set(0, markerY, markerZ);
+            
+            const zenithVec = marker.position.clone().normalize();
+            const zLineEnd = marker.position.clone().multiplyScalar(2.5);
+            zenithLine.geometry.setFromPoints([marker.position, zLineEnd]);
+
+            // Transform Modes
+            let localSunPos = new THREE.Vector3();
+
+            if (!isHeliocentric) {
+                // GEOCENTRIC: Earth fixed, Sun moves
+                earthGroup.position.set(0,0,0);
+                earthGroup.rotation.set(0,0,0);
+                
+                const sunY = sunDistance * Math.sin(decRad);
+                const sunZ = sunDistance * Math.cos(decRad) * Math.cos(omegaRad);
+                const sunX = sunDistance * Math.cos(decRad) * Math.sin(omegaRad);
+                sun.position.set(sunX, sunY, sunZ);
+                
+                localSunPos.copy(sun.position);
+                rayLine.geometry.setFromPoints([new THREE.Vector3(0,0,0), sun.position]);
+                
+                orbitGroup.visible = false;
+            } else {
+                // HELIOCENTRIC: Sun fixed, Earth orbits on ellipse
+                sun.position.set(0,0,0);
+                orbitGroup.visible = true;
+
+                // Elliptical Math (Perihelion is ~Day 3)
+                const orbitAngle = THREE.MathUtils.degToRad( ((n - 3) / 365) * 360 );
+                const earthX = a * Math.cos(orbitAngle) - c; // Offset by focus
+                const earthZ = -b * Math.sin(orbitAngle); // Negative to match seasons visually
+                
+                earthGroup.position.set(earthX, 0, earthZ);
+                earthGroup.rotation.x = THREE.MathUtils.degToRad(-23.45); // Axial Tilt
+                earthGroup.rotation.y = -omegaRad; // Daily rotation
+                
+                // Calculate local sun position INSIDE the tilted, spinning Earth
+                localSunPos = earthGroup.worldToLocal(sun.position.clone());
+                
+                // Draw connecting ray in World Space
+                rayLine.geometry.setFromPoints([earthGroup.position, sun.position]);
+            }
+
+            // --- LOCAL GEOMETRY ARCS ---
+            const sunRayNorm = localSunPos.clone().normalize();
+            const equatorVec = new THREE.Vector3(0, 0, earthRadius); // Reference vector
+            
+            // 1. Latitude Arc (Equator to Zenith)
+            const latMid = updateArc(latArc, earthRadius + 0.8, equatorVec.clone().normalize(), zenithVec, 32);
+            latLabel.position.copy(latMid);
+            latLabel.visible = Math.abs(lat) > 2; // Hide if too close to equator
+
+            // 2. Zenith Arc (Zenith to Sun Ray)
+            const zenMid = updateArc(zenithArc, earthRadius + 3.0, zenithVec, sunRayNorm, 32);
+            zenLabel.position.copy(zenMid);
+
+            // 3. Declination Arc (Equator Plane to Sun Ray)
+            // Project sun ray onto XZ (equator) plane to find the starting point of the angle
+            const sunProjXZ = new THREE.Vector3(sunRayNorm.x, 0, sunRayNorm.z).normalize();
+            const decMid = updateArc(decArc, earthRadius + 1.5, sunProjXZ, sunRayNorm, 32);
+            decLabel.position.copy(decMid);
+            decLabel.visible = Math.abs(dec) > 2;
+
+            // Math Check
+            const cosThetaZ = Math.sin(latRad)*Math.sin(decRad) + Math.cos(latRad)*Math.cos(decRad)*Math.cos(omegaRad);
+            const thetaZ = THREE.MathUtils.radToDeg(Math.acos(cosThetaZ));
+            document.getElementById('zenithVal').innerText = thetaZ.toFixed(2) + "°";
+        }
+
+        // 10. EVENTS & RENDER LOOP
+        latSlider.addEventListener('input', updatePhysics);
+        daySlider.addEventListener('input', updatePhysics);
+        hourSlider.addEventListener('input', updatePhysics);
+
+        document.getElementById('modeBtn').addEventListener('click', (e) => {
+            isHeliocentric = !isHeliocentric;
+            e.target.innerText = isHeliocentric ? "Mode: Heliocentric (Physics)" : "Mode: Geocentric (Math)";
+            
+            // Camera adjustment
+            if(isHeliocentric) {
+                camera.position.set(0, 80, 140);
+                controls.target.set(0,0,0);
+            } else {
+                camera.position.set(35, 20, 50);
+                controls.target.set(0,0,0);
+            }
+            updatePhysics();
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            
+            // Keep labels facing camera
+            latLabel.quaternion.copy(camera.quaternion);
+            zenLabel.quaternion.copy(camera.quaternion);
+            decLabel.quaternion.copy(camera.quaternion);
+            
+            renderer.render(scene, camera);
+        }
+
+        updatePhysics();
+        animate();
+    </script>
+</body>
+</html>
